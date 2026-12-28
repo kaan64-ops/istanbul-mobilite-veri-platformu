@@ -1,0 +1,41 @@
+name: Oturum 09 Hazirlik
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  hazirlik:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+
+      - name: Python hazirla
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+
+      - name: Oturum 09 paketini indir
+        run: make oturum N=09
+
+      - name: Dosyalari kontrol et
+        run: |
+          ls -la oturumlar/09
+          ls -la dags
+          cat dags/odev_toplu_gece.py
+
+      - name: Dosyalari GitHub'a kaydet
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Degisiklik yok"
+          else
+            git commit -m "Oturum 09 baslangic dosyalari"
+            git push
+          fi
