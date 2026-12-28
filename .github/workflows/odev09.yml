@@ -1,0 +1,150 @@
+name: Oturum 09 Odev Kontrol
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  odev:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Depoyu indir
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Airflow ortaminda odevi calistir
+        env:
+          GITHUB_USER: ${{ github.repository_owner }}
+        run: |
+          docker run --rm -i \
+            --user root \
+            --entrypoint /bin/bash \
+            -e GITHUB_USER \
+            -v "$PWD:/source:ro" \
+            ghcr.io/veri-muhendisligi-bootcamp/lab-ortami@sha256:ad422b3ac7009b300b2f5c8120cfcf05b481d7432021289e40f02cf360dd9df9 \
+            -s <<'BOOT'
+          set -e
+
+          REPO=/workspaces/istanbul-mobilite-veri-platformu
+          mkdir -p "$REPO"
+          cp -a /source/. "$REPO/"
+          chown -R vscode:vscode "$REPO"
+          cd "$REPO"
+
+          runuser -u vscode -- bash -s <<'LAB'
+          set -eo pipefail
+
+          export HOME=/home/vscode
+          export LAB_KOK="$PWD"
+          export SPARK_CONF_DIR="$PWD/.lab/spark"
+          export PYSPARK_PYTHON=/opt/lab/venv/bin/python
+          export PATH=/opt/lab/venv/bin:/opt/lab/kafka/bin:/usr/lib/postgresql/17/bin:$PATH
+
+          echo "1. Lab kurulumu"
+          make ilk-kurulum
+
+          echo "2. Oturum 9 hazirligi"
+          bash oturumlar/09/hazirlik.sh
+
+          source oturumlar/09/airflow.env
+
+          echo "3. Airflow baslatiliyor"
+          bash oturumlar/09/airflow.sh > /tmp/airflow-start.log 2>&1 &
+          airflow_pid=$!
+
+          trap 'kill "$airflow_pid" 2>/dev/null || true' EXIT
+
+          for i in $(seq 1 190); do
+            if grep -q 'HAZIR:' /tmp/airflow-start.log; then
+              break
+            fi
+            if ! kill -0 "$airflow_pid" 2>/dev/null; then
+              tail -20 /tmp/airflow-start.log
+              exit 1
+            fi
+            sleep 2
+          done
+
+          cat /tmp/airflow-start.log
+          grep -q 'HAZIR:' /tmp/airflow-start.log
+
+          echo "4. DAG kontrol ediliyor"
+
+          DAG_URL=http://localhost:8080/api/v2/dags/odev_toplu_gece
+
+          for i in $(seq 1 60); do
+            if curl -fsS "$DAG_URL" >/dev/null 2>&1; then
+              break
+            fi
+            sleep 2
+          done
+
+          curl -fsS "$DAG_URL" >/dev/null
+
+          echo "5. Yedi gunluk backfill"
+
+          airflow backfill create \
+            --dag-id odev_toplu_gece \
+            --from-date "2024-02-06T00:30:00+00:00" \
+            --to-date "2024-02-12T00:30:00+00:00" \
+            --reprocess-behavior none \
+            --max-active-runs 1
+
+          echo "6. Calistirmalar bekleniyor"
+
+          python3 -u - <<'PY' || echo "Backfill kontrolunde sorun var"
+          import json
+          import time
+          import urllib.request
+
+          url = (
+              "http://localhost:8080/api/v2/dags/"
+              "odev_toplu_gece/dagRuns?limit=100"
+          )
+
+          expected = [
+              f"2024-02-{day:02d}T00:30"
+              for day in range(6, 13)
+          ]
+
+          for attempt in range(60):
+              with urllib.request.urlopen(url, timeout=30) as response:
+                  data = json.load(response)
+
+              states = {
+                  (run.get("logical_date") or "")[:16]: run["state"]
+                  for run in data["dag_runs"]
+              }
+
+              success = sum(
+                  states.get(day) == "success"
+                  for day in expected
+              )
+
+              print(f"Basarili geceler: {success}/7")
+
+              for day in expected:
+                  print(day, states.get(day, "bekleniyor"))
+
+              if success == 7:
+                  break
+
+              if any(states.get(day) == "failed" for day in expected):
+                  raise SystemExit(1)
+
+              time.sleep(15)
+
+          else:
+              raise SystemExit("Bekleme suresi doldu")
+          PY
+
+          echo "7. Resmi odev kontrolu"
+          make odev-kontrol N=09
+
+          LAB
+          BOOT
